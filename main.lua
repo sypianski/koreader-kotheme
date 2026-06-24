@@ -25,6 +25,8 @@ local KoTheme = WidgetContainer:extend{
 local _applied = false
 local _enabled = true
 
+local _patch_highlight_rect  -- hoisted forward decl
+
 function KoTheme:init()
     self.settings = LuaSettings:open(DataStorage:getSettingsDir() .. "/kotheme.lua")
     _enabled = self.settings:nilOrTrue("enabled")
@@ -68,7 +70,6 @@ end
 ----------------------------------------------------------------------
 
 local _hl_patched = false
-local _patch_highlight_rect  -- forward declaration so onReaderReady can close over it
 
 _patch_highlight_rect = function()
     if _hl_patched then return end
