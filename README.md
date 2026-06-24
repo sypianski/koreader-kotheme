@@ -1,4 +1,4 @@
-# koreader-kotheme
+# kotheme.koplugin
 
 A [KOReader](https://github.com/koreader/koreader) plugin that smooths the rough edges off the built-in UI: rounded corners on popups, thinner borders on buttons, more breathing room around notifications, and rounded highlight rectangles.
 
