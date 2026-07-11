@@ -1,11 +1,30 @@
 --[[
-KoTheme — cosmetic patches for KOReader's built-in widgets.
+KoTheme — cosmetic patches for KOReader's built-in widgets + reading palettes.
 
-Monkey-patches Notification, InfoMessage, and Button at startup to produce
-a cleaner, more spacious look: rounded notifications, more padding in popups,
-thinner borders, and subtle button rounding.
+Two independent layers:
 
-Toggle via More tools → KoTheme (takes effect on next widget creation).
+1. Widget geometry (the original KoTheme): rounded notifications, more padding,
+   thinner borders, subtle button rounding, pillow-shaped highlight rects.
+   Toggle: More tools → KoTheme → "Styl widgetów". Setting key `enabled`.
+
+2. Reading palettes (LCD/OLED-friendly colour): a warm page filter + accent
+   highlights + (light palettes) chrome tinting, driven by palettes.lua.
+   Pick: More tools → KoTheme → "Kolorystyka czytania". Setting key `variant`.
+
+   Palette mechanisms (see palettes.lua):
+     multiply  light — multiply the page by the cream bg (white→cream, ink dark).
+     invert    dark  — invert page (white↔black) then warm the ink; grafit lifts
+                       the black floor. If KOReader night mode is already ON we
+                       skip our invert (it already inverted) and only warm-tint,
+                       so page + UI stay consistent with no double-invert.
+
+   Dark chrome (menus/popups) is intentionally left to KOReader's own night mode
+   — recolouring every grayscale widget's text is not something a plugin can do
+   safely, but night mode already does it correctly. Light palettes tint the
+   chrome frames directly (dark ink on cream stays readable).
+
+NOTE: the page filter runs every ReaderView paint — cheap on LCD/OLED, wasteful
+on e-ink. It is opt-in per variant, off by default.
 ]]
 
 local DataStorage     = require("datastorage")
@@ -13,7 +32,9 @@ local Device          = require("device")
 local Font            = require("ui/font")
 local LuaSettings     = require("luasettings")
 local Size            = require("ui/size")
+local UIManager       = require("ui/uimanager")
 local WidgetContainer = require("ui/widget/container/widgetcontainer")
+local Palettes        = require("palettes")
 local _               = require("gettext")
 local Screen          = Device.screen
 
@@ -23,13 +44,36 @@ local KoTheme = WidgetContainer:extend{
 }
 
 local _applied = false
-local _enabled = true
+local _enabled = true       -- widget geometry layer
+local _variant = nil        -- active reading palette name, or nil = off
 
-local _patch_highlight_rect  -- hoisted forward decl
+local _patch_highlight_rect  -- hoisted forward decls
+local _patch_readerview_filter
+
+----------------------------------------------------------------------
+-- Colour helpers — build Blitbuffer colours from palettes.lua {r,g,b}.
+-- Blitbuffer must be required lazily (after the FFI is up).
+----------------------------------------------------------------------
+
+local function col24(t)
+    local Blitbuffer = require("ffi/blitbuffer")
+    return Blitbuffer.ColorRGB24(t[1], t[2], t[3])
+end
+
+local function col32(t)
+    local Blitbuffer = require("ffi/blitbuffer")
+    return Blitbuffer.ColorRGB32(t[1], t[2], t[3], t[4] or 0xFF)
+end
+
+local function active_pal()
+    return _variant and Palettes.get(_variant) or nil
+end
 
 function KoTheme:init()
     self.settings = LuaSettings:open(DataStorage:getSettingsDir() .. "/kotheme.lua")
     _enabled = self.settings:nilOrTrue("enabled")
+    _variant = self.settings:readSetting("variant")   -- nil = off
+    if _variant and not Palettes.get(_variant) then _variant = nil end
 
     if not _applied then
         _patch_notification()
@@ -38,26 +82,72 @@ function KoTheme:init()
         _applied = true
     end
     if _enabled then _patch_highlight_rect() end
+    _patch_readerview_filter()
 
     if self.ui and self.ui.menu then
         self.ui.menu:registerToMainMenu(self)
     end
 end
 
+----------------------------------------------------------------------
+-- Menu
+----------------------------------------------------------------------
+
+function KoTheme:_variant_menu()
+    local items = {
+        {
+            text = _("Wyłączona (domyślna szarość)"),
+            radio = true,
+            checked_func = function() return _variant == nil end,
+            callback = function() self:_set_variant(nil) end,
+        },
+    }
+    for _, name in ipairs(Palettes.order) do
+        local def = Palettes.get(name)
+        table.insert(items, {
+            text = def.label .. (def.dark and _("  (ciemny — sparuj z Trybem nocnym)") or ""),
+            radio = true,
+            checked_func = function() return _variant == name end,
+            callback = function() self:_set_variant(name) end,
+        })
+    end
+    return items
+end
+
+function KoTheme:_set_variant(name)
+    _variant = name
+    self.settings:saveSetting("variant", name)
+    self.settings:flush()
+    UIManager:setDirty("all", "full")   -- repaint everything with the new filter
+end
+
 function KoTheme:addToMainMenu(menu_items)
     menu_items.kotheme = {
-        text_func = function()
-            return _enabled
-                and _("KoTheme: enabled")
-                or  _("KoTheme: disabled")
-        end,
+        text = _("KoTheme"),
         sorting_hint = "more_tools",
-        keep_menu_open = true,
-        callback = function()
-            _enabled = not _enabled
-            self.settings:saveSetting("enabled", _enabled)
-            self.settings:flush()
-        end,
+        sub_item_table = {
+            {
+                text_func = function()
+                    return _enabled and _("Styl widgetów: włączony")
+                                     or  _("Styl widgetów: wyłączony")
+                end,
+                keep_menu_open = true,
+                callback = function()
+                    _enabled = not _enabled
+                    self.settings:saveSetting("enabled", _enabled)
+                    self.settings:flush()
+                    if _enabled then _patch_highlight_rect() end
+                end,
+            },
+            {
+                text_func = function()
+                    local pal = active_pal()
+                    return pal and (_("Kolorystyka: ") .. pal.label)
+                               or  _("Kolorystyka: wyłączona")
+                end,
+                sub_item_table_func = function() return self:_variant_menu() end,
+            },
+        },
     }
 end
 
@@ -66,7 +156,48 @@ function KoTheme:onFlushSettings()
 end
 
 ----------------------------------------------------------------------
--- Highlight rect — rounded corners + concave side bow (native invert highlights)
+-- Reading-page colour filter (all variants) — patch ReaderView.paintTo
+----------------------------------------------------------------------
+
+local _rv_patched = false
+
+_patch_readerview_filter = function()
+    if _rv_patched then return end
+    local ok, ReaderView = pcall(require, "apps/reader/modules/readerview")
+    if not ok or not ReaderView then return end
+    local _orig = ReaderView.paintTo
+
+    ReaderView.paintTo = function(self, bb, x, y)
+        _orig(self, bb, x, y)
+        local pal = active_pal()
+        if not pal then return end
+        local dimen = self.dimen
+        if not dimen then return end
+        pcall(function()
+            local px, py, pw, ph = dimen.x, dimen.y, dimen.w, dimen.h
+            if pal.kind == "multiply" then
+                -- Light: white page → cream, dark ink stays dark.
+                bb:multiplyRectRGB(px, py, pw, ph, col24(pal.page_bg))
+            else
+                -- Dark: invert to light-on-dark unless KOReader already did.
+                local night = G_reader_settings and G_reader_settings:isTrue("night_mode")
+                if not night then
+                    bb:invertRect(px, py, pw, ph)
+                end
+                -- Warm the (now light) ink; black bg is unaffected by multiply.
+                bb:multiplyRectRGB(px, py, pw, ph, col24(pal.page_fg))
+                -- Lift pure black to graphite (only meaningful when we inverted).
+                if pal.lift and not night then
+                    bb:blendRectRGB32(px, py, pw, ph, col32(pal.lift))
+                end
+            end
+        end)
+    end
+    _rv_patched = true
+end
+
+----------------------------------------------------------------------
+-- Highlight rect — pillow shape (geometry) + palette accent (colour)
 ----------------------------------------------------------------------
 
 local _hl_patched = false
@@ -112,11 +243,18 @@ _patch_highlight_rect = function()
                 h = math.floor(h * pct / 100)
                 y = y + math.ceil((rect.h - h) / 2)
             end
+            local pal = active_pal()
             local ok = pcall(function()
                 local px, pw = x - HL_PAD, w + 2 * HL_PAD
                 if drawer == "lighten" then
                     local lf = self.highlight.lighten_factor
-                    if not color then
+                    if pal and not color then
+                        -- Cohesive accent tint instead of the flat grey darken.
+                        local acc = col24(pal.accent)
+                        draw_rounded_rows(bb, px, y, pw, h, function(lx, ry, rw)
+                            bb:multiplyRectRGB(lx, ry, rw, 1, acc)
+                        end)
+                    elseif not color then
                         draw_rounded_rows(bb, px, y, pw, h, function(lx, ry, rw)
                             bb:darkenRect(lx, ry, rw, 1, lf)
                         end)
@@ -153,6 +291,21 @@ end
 
 function KoTheme:onReaderReady()
     if _enabled then _patch_highlight_rect() end
+    _patch_readerview_filter()
+end
+
+----------------------------------------------------------------------
+-- Chrome tinting for light palettes — dark ink on cream stays readable.
+-- (Dark palettes: chrome is left to KOReader night mode; see file header.)
+----------------------------------------------------------------------
+
+local function tint_frame(frame)
+    local pal = active_pal()
+    if not (frame and pal) or pal.dark then return end
+    pcall(function()
+        frame.background = col24(pal.ui_bg)
+        frame.color      = col24(pal.border)
+    end)
 end
 
 ----------------------------------------------------------------------
@@ -174,6 +327,7 @@ function _patch_notification()
             self.frame.radius     = Size.radius.window
             self.frame.bordersize = Size.border.thin
         end
+        if self.frame then tint_frame(self.frame) end
     end
 end
 
@@ -187,13 +341,13 @@ function _patch_infomessage()
 
     InfoMessage.init = function(self)
         _orig(self)
-        if not _enabled then return end
         -- movable[1] is the outer FrameContainer
         local frame = self.movable and self.movable[1]
-        if frame then
+        if _enabled and frame then
             frame.padding    = Screen:scaleBySize(10)
             frame.bordersize = Size.border.thin
         end
+        if frame then tint_frame(frame) end
     end
 end
 
@@ -222,6 +376,7 @@ function _patch_button()
         if _enabled and self.frame and not self.frame.radius then
             self.frame.radius = Size.radius.default
         end
+        if self.frame then tint_frame(self.frame) end
     end
 end
 
