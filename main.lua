@@ -31,6 +31,7 @@ local DataStorage     = require("datastorage")
 local Device          = require("device")
 local Font            = require("ui/font")
 local LuaSettings     = require("luasettings")
+local logger          = require("logger")
 local Size            = require("ui/size")
 local UIManager       = require("ui/uimanager")
 local WidgetContainer = require("ui/widget/container/widgetcontainer")
@@ -49,6 +50,9 @@ local _variant = nil        -- active reading palette name, or nil = off
 
 local _patch_highlight_rect  -- hoisted forward decls
 local _patch_readerview_filter
+local _patch_notification
+local _patch_infomessage
+local _patch_button
 
 ----------------------------------------------------------------------
 -- Colour helpers — build Blitbuffer colours from palettes.lua {r,g,b}.
@@ -81,7 +85,7 @@ function KoTheme:init()
         _patch_button()
         _applied = true
     end
-    if _enabled then _patch_highlight_rect() end
+    _patch_highlight_rect()   -- installed once; wrapper honours _enabled at call time
     _patch_readerview_filter()
 
     if self.ui and self.ui.menu then
@@ -136,7 +140,10 @@ function KoTheme:addToMainMenu(menu_items)
                     _enabled = not _enabled
                     self.settings:saveSetting("enabled", _enabled)
                     self.settings:flush()
-                    if _enabled then _patch_highlight_rect() end
+                    -- Wrapper already honours _enabled at call time, so the
+                    -- next repaint reverts to (or restores) styled highlights
+                    -- with no restart. Force a repaint so it shows immediately.
+                    UIManager:setDirty("all", "ui")
                 end,
             },
             {
@@ -236,6 +243,10 @@ _patch_highlight_rect = function()
     end
 
     ReaderView.drawHighlightRect = function(self, bb, _x, _y, rect, drawer, color, draw_note_mark)
+        if not _enabled then
+            -- Widget-style layer off → stock highlights, no restart needed.
+            return _orig(self, bb, _x, _y, rect, drawer, color, draw_note_mark)
+        end
         if drawer == "lighten" or drawer == "invert" then
             local x, y, w, h = rect.x, rect.y, rect.w, rect.h
             local pct = G_reader_settings:readSetting("highlight_height_pct")
@@ -290,7 +301,7 @@ _patch_highlight_rect = function()
 end
 
 function KoTheme:onReaderReady()
-    if _enabled then _patch_highlight_rect() end
+    _patch_highlight_rect()   -- install-once; wrapper honours _enabled at call time
     _patch_readerview_filter()
 end
 
@@ -312,22 +323,27 @@ end
 -- Notification — rounded corners, more padding, readable font
 ----------------------------------------------------------------------
 
-function _patch_notification()
-    local Notification = require("ui/widget/notification")
-    local _orig = Notification.init
+_patch_notification = function()
+    local ok, err = pcall(function()
+        local Notification = require("ui/widget/notification")
+        local _orig = Notification.init
 
-    Notification.init = function(self)
-        if _enabled then
-            self.padding = Screen:scaleBySize(8)
-            self.margin  = Screen:scaleBySize(6)
-            self.face    = Font:getFace("smallinfofont")
+        Notification.init = function(self)
+            if _enabled then
+                self.padding = Screen:scaleBySize(8)
+                self.margin  = Screen:scaleBySize(6)
+                self.face    = Font:getFace("smallinfofont")
+            end
+            _orig(self)
+            if _enabled and self.frame then
+                self.frame.radius     = Size.radius.window
+                self.frame.bordersize = Size.border.thin
+            end
+            if self.frame then tint_frame(self.frame) end
         end
-        _orig(self)
-        if _enabled and self.frame then
-            self.frame.radius     = Size.radius.window
-            self.frame.bordersize = Size.border.thin
-        end
-        if self.frame then tint_frame(self.frame) end
+    end)
+    if not ok then
+        logger.warn("KoTheme: Notification patch skipped:", err)
     end
 end
 
@@ -335,19 +351,24 @@ end
 -- InfoMessage — more breathing room, thinner border
 ----------------------------------------------------------------------
 
-function _patch_infomessage()
-    local InfoMessage = require("ui/widget/infomessage")
-    local _orig = InfoMessage.init
+_patch_infomessage = function()
+    local ok, err = pcall(function()
+        local InfoMessage = require("ui/widget/infomessage")
+        local _orig = InfoMessage.init
 
-    InfoMessage.init = function(self)
-        _orig(self)
-        -- movable[1] is the outer FrameContainer
-        local frame = self.movable and self.movable[1]
-        if _enabled and frame then
-            frame.padding    = Screen:scaleBySize(10)
-            frame.bordersize = Size.border.thin
+        InfoMessage.init = function(self)
+            _orig(self)
+            -- movable[1] is the outer FrameContainer
+            local frame = self.movable and self.movable[1]
+            if _enabled and frame then
+                frame.padding    = Screen:scaleBySize(10)
+                frame.bordersize = Size.border.thin
+            end
+            if frame then tint_frame(frame) end
         end
-        if frame then tint_frame(frame) end
+    end)
+    if not ok then
+        logger.warn("KoTheme: InfoMessage patch skipped:", err)
     end
 end
 
@@ -359,24 +380,29 @@ end
 -- falls through to the safe invert path.
 ----------------------------------------------------------------------
 
-function _patch_button()
-    local Button = require("ui/widget/button")
-    local _orig = Button.init
+_patch_button = function()
+    local ok, err = pcall(function()
+        local Button = require("ui/widget/button")
+        local _orig = Button.init
 
-    Button.init = function(self)
-        if _enabled then
-            if not rawget(self, "padding") then
-                self.padding = Screen:scaleBySize(4)
+        Button.init = function(self)
+            if _enabled then
+                if not rawget(self, "padding") then
+                    self.padding = Screen:scaleBySize(4)
+                end
+                if not rawget(self, "bordersize") then
+                    self.bordersize = Size.border.default
+                end
             end
-            if not rawget(self, "bordersize") then
-                self.bordersize = Size.border.default
+            _orig(self)
+            if _enabled and self.frame and not self.frame.radius then
+                self.frame.radius = Size.radius.default
             end
+            if self.frame then tint_frame(self.frame) end
         end
-        _orig(self)
-        if _enabled and self.frame and not self.frame.radius then
-            self.frame.radius = Size.radius.default
-        end
-        if self.frame then tint_frame(self.frame) end
+    end)
+    if not ok then
+        logger.warn("KoTheme: Button patch skipped:", err)
     end
 end
 
