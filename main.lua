@@ -5,11 +5,11 @@ Two independent layers:
 
 1. Widget geometry (the original KoTheme): rounded notifications, more padding,
    thinner borders, subtle button rounding, pillow-shaped highlight rects.
-   Toggle: More tools → KoTheme → "Styl widgetów". Setting key `enabled`.
+   Toggle: More tools → KoTheme → "Widget style". Setting key `enabled`.
 
 2. Reading palettes (LCD/OLED-friendly colour): a warm page filter + accent
    highlights + (light palettes) chrome tinting, driven by palettes.lua.
-   Pick: More tools → KoTheme → "Kolorystyka czytania". Setting key `variant`.
+   Pick: More tools → KoTheme → "Reading colour". Setting key `variant`.
 
    Palette mechanisms (see palettes.lua):
      multiply  light — multiply the page by the cream bg (white→cream, ink dark).
@@ -100,7 +100,7 @@ end
 function KoTheme:_variant_menu()
     local items = {
         {
-            text = _("Wyłączona (domyślna szarość)"),
+            text = _("Off (default grayscale)"),
             radio = true,
             checked_func = function() return _variant == nil end,
             callback = function() self:_set_variant(nil) end,
@@ -109,7 +109,7 @@ function KoTheme:_variant_menu()
     for _, name in ipairs(Palettes.order) do
         local def = Palettes.get(name)
         table.insert(items, {
-            text = def.label .. (def.dark and _("  (ciemny — sparuj z Trybem nocnym)") or ""),
+            text = def.label .. (def.dark and _("  (dark — pair with Night mode)") or ""),
             radio = true,
             checked_func = function() return _variant == name end,
             callback = function() self:_set_variant(name) end,
@@ -132,8 +132,8 @@ function KoTheme:addToMainMenu(menu_items)
         sub_item_table = {
             {
                 text_func = function()
-                    return _enabled and _("Styl widgetów: włączony")
-                                     or  _("Styl widgetów: wyłączony")
+                    return _enabled and _("Widget style: enabled")
+                                     or  _("Widget style: disabled")
                 end,
                 keep_menu_open = true,
                 callback = function()
@@ -149,8 +149,8 @@ function KoTheme:addToMainMenu(menu_items)
             {
                 text_func = function()
                     local pal = active_pal()
-                    return pal and (_("Kolorystyka: ") .. pal.label)
-                               or  _("Kolorystyka: wyłączona")
+                    return pal and (_("Reading colour: ") .. pal.label)
+                               or  _("Reading colour: off")
                 end,
                 sub_item_table_func = function() return self:_variant_menu() end,
             },

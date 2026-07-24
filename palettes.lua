@@ -23,6 +23,8 @@ accent — deliberately not a timid evenly-distributed palette):
                translucent floor over pure black for the graphite variant.
 ]]
 
+local _ = require("gettext")
+
 local Palettes = {}
 
 -- Menu order (also the cycle order of the variant toggle).
@@ -30,7 +32,7 @@ Palettes.order = { "papier", "oled", "grafit" }
 
 Palettes.defs = {
     papier = {
-        label   = "Ciepły papier",
+        label   = _("Warm paper"),
         kind    = "multiply",
         dark    = false,
         page_bg = { 0xF2, 0xE6, 0xCE },  -- cream page
@@ -42,7 +44,7 @@ Palettes.defs = {
         lift    = nil,
     },
     oled = {
-        label   = "Czerń OLED",
+        label   = _("OLED black"),
         kind    = "invert",
         dark    = true,
         page_bg = { 0x00, 0x00, 0x00 },  -- true black
@@ -54,7 +56,7 @@ Palettes.defs = {
         lift    = nil,
     },
     grafit = {
-        label   = "Ciemny grafit",
+        label   = _("Dark graphite"),
         kind    = "invert",
         dark    = true,
         page_bg = { 0x1A, 0x17, 0x12 },  -- warm graphite (via lift over black)
